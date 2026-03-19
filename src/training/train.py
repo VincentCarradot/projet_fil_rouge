@@ -11,7 +11,8 @@ import numpy as np
 import pandas as pd
 from mlflow.exceptions import MlflowException
 from mlflow.models import Model
-from sklearn.model_selection import train_test_split
+from sklearn.base import clone
+from sklearn.model_selection import KFold, train_test_split
 
 from src.config import RANDOM_SEED
 from src.models.factory import get_model, list_models
@@ -23,6 +24,7 @@ FEATURES_PATH = Path("data/features/train_FD001_featured.parquet")
 EXPERIMENT_NAME = "NASA_FD001_RUL"
 MLFLOW_TRACKING_URI = "http://localhost:5000"
 MODEL_NAME = "rul_fd001_model"
+CV_FOLDS = 3
 
 
 def _measure_latency_ms(model, x_sample: np.ndarray, n_runs: int = 200) -> float:
@@ -59,6 +61,66 @@ def _build_sequences(df: pd.DataFrame, seq_len: int = 50) -> tuple[np.ndarray, n
         raise ValueError(f"Aucune sequence construite pour seq_len={seq_len}.")
 
     return np.asarray(x_seq), np.asarray(y_seq)
+
+
+def _fit_tabular_model(model_name: str, model, x_train, y_train, x_val, y_val):
+    """Train a tabular model with the right validation strategy."""
+    if model_name == "xgboost":
+        model.fit(
+            x_train,
+            y_train,
+            eval_set=[(x_val, y_val)],
+            verbose=False,
+        )
+    elif model_name == "lightgbm":
+        model.fit(
+            x_train,
+            y_train,
+            eval_set=[(x_val, y_val)],
+            eval_metric="rmse",
+        )
+    else:
+        model.fit(x_train, y_train)
+
+    return model
+
+
+def _cross_validate_tabular_model(
+    model_name: str,
+    x_data: pd.DataFrame,
+    y_data: pd.Series,
+    n_splits: int = CV_FOLDS,
+) -> dict:
+    """Run K-Fold cross-validation on tabular models and aggregate metrics."""
+    kfold = KFold(n_splits=n_splits, shuffle=True, random_state=RANDOM_SEED)
+    fold_metrics = []
+
+    for train_idx, val_idx in kfold.split(x_data):
+        x_fold_train = x_data.iloc[train_idx]
+        x_fold_val = x_data.iloc[val_idx]
+        y_fold_train = y_data.iloc[train_idx]
+        y_fold_val = y_data.iloc[val_idx]
+
+        fold_model = clone(get_model(model_name))
+        _fit_tabular_model(
+            model_name,
+            fold_model,
+            x_fold_train,
+            y_fold_train,
+            x_fold_val,
+            y_fold_val,
+        )
+
+        y_fold_pred = fold_model.predict(x_fold_val)
+        fold_metrics.append(compute_metrics(y_fold_val.to_numpy(), np.asarray(y_fold_pred)))
+
+    cv_metrics = {}
+    for metric_name in fold_metrics[0]:
+        values = [fold[metric_name] for fold in fold_metrics]
+        cv_metrics[f"cv_{metric_name}_mean"] = float(np.mean(values))
+        cv_metrics[f"cv_{metric_name}_std"] = float(np.std(values))
+
+    return cv_metrics
 
 
 def _log_model_with_legacy_fallback(model_name: str, model) -> None:
@@ -156,8 +218,10 @@ def train_model(model_name: str) -> dict:
         mlflow.log_param("n_features", x_tab.shape[1])
         mlflow.log_param("test_size", 0.2)
         mlflow.log_param("random_seed", RANDOM_SEED)
+        mlflow.log_param("cv_folds", CV_FOLDS if model_name not in ["lstm", "cnn1d"] else 0)
 
         start_time = time.time()
+        cv_metrics = {}
 
         if model_name in ["lstm", "cnn1d"]:
             x_seq, y_seq = _build_sequences(df, seq_len=50)
@@ -177,10 +241,10 @@ def train_model(model_name: str) -> dict:
                 x_train_dl,
                 y_train_dl,
                 validation_data=(x_val_dl, y_val_dl),
-                epochs=50,
-                batch_size=64,
+                epochs=20,
+                batch_size=128,
                 verbose=1,
-                callbacks=get_dl_callbacks(patience=5, max_minutes=15),
+                callbacks=get_dl_callbacks(patience=3, max_minutes=5),
             )
 
             y_pred = model.predict(x_val_dl).reshape(-1)
@@ -193,36 +257,21 @@ def train_model(model_name: str) -> dict:
                     mlflow.log_metric("val_loss_last", float(history.history["val_loss"][-1]))
 
             _log_model_with_legacy_fallback(model_name, model)
-            latency_ms = _measure_latency_ms(model, x_val_dl[:1], n_runs=50)
+            latency_ms = _measure_latency_ms(model, x_val_dl[:1], n_runs=20)
 
         else:
+            cv_metrics = _cross_validate_tabular_model(model_name, x_train, y_train)
             model = get_model(model_name)
-
-            if model_name == "xgboost":
-                model.fit(
-                    x_train,
-                    y_train,
-                    eval_set=[(x_val, y_val)],
-                    verbose=False,
-                )
-                best_iter = getattr(model, "best_iteration", None)
-                if best_iter is not None:
-                    mlflow.log_param("best_iteration", int(best_iter))
-            elif model_name == "lightgbm":
-                model.fit(
-                    x_train,
-                    y_train,
-                    eval_set=[(x_val, y_val)],
-                    eval_metric="rmse",
-                )
-            else:
-                model.fit(x_train, y_train)
+            _fit_tabular_model(model_name, model, x_train, y_train, x_val, y_val)
+            best_iter = getattr(model, "best_iteration", None)
+            if best_iter is not None:
+                mlflow.log_param("best_iteration", int(best_iter))
 
             y_pred = model.predict(x_val)
             y_true_eval = y_val.values
 
             _log_model_with_legacy_fallback(model_name, model)
-            latency_ms = _measure_latency_ms(model, x_val.iloc[:1].to_numpy(), n_runs=500)
+            latency_ms = _measure_latency_ms(model, x_val.iloc[:1].to_numpy(), n_runs=100)
 
         train_time = time.time() - start_time
 
@@ -230,14 +279,19 @@ def train_model(model_name: str) -> dict:
 
         for k, v in metrics.items():
             mlflow.log_metric(k, float(v))
+        for k, v in cv_metrics.items():
+            mlflow.log_metric(k, float(v))
 
         mlflow.log_metric("train_time_s", float(train_time))
         mlflow.log_metric("inference_latency_ms", float(latency_ms))
 
         print(f"Resultats {model_name}: {metrics}")
+        if cv_metrics:
+            print(f"Cross-validation {model_name}: {cv_metrics}")
         print(f"train_time_s={train_time:.2f} | latency_ms={latency_ms:.3f}")
 
         out = dict(metrics)
+        out.update(cv_metrics)
         out["train_time_s"] = float(train_time)
         out["inference_latency_ms"] = float(latency_ms)
         return out

@@ -13,13 +13,13 @@ def register_model(name):
 @register_model("random_forest")
 def build_random_forest(**kwargs):
     """
-    RandomForestRegressor(n_estimators=500, max_depth=12, n_jobs=-1)
+    RandomForestRegressor(n_estimators=120, max_depth=8, n_jobs=-1)
     """
     from sklearn.ensemble import RandomForestRegressor
 
     params = dict(
-        n_estimators=500,
-        max_depth=12,
+        n_estimators=120,
+        max_depth=8,
         n_jobs=-1,
         random_state=RANDOM_SEED,
     )
@@ -31,23 +31,23 @@ def build_random_forest(**kwargs):
 def build_xgboost(**kwargs):
     """
     XGBRegressor(
-        n_estimators=1000,
-        learning_rate=0.05,
-        max_depth=8,
-        early_stopping_rounds=50
+        n_estimators=250,
+        learning_rate=0.08,
+        max_depth=6,
+        early_stopping_rounds=20
     )
     """
     from xgboost import XGBRegressor
 
     # early_stopping_rounds fonctionne avec eval_set dans .fit()
     params = dict(
-        n_estimators=1000,
-        learning_rate=0.05,
-        max_depth=8,
+        n_estimators=250,
+        learning_rate=0.08,
+        max_depth=6,
         random_state=RANDOM_SEED,
         eval_metric="rmse",
         tree_method="hist",
-        early_stopping_rounds=50,
+        early_stopping_rounds=20,
     )
     params.update(kwargs)
     return XGBRegressor(**params)
@@ -56,14 +56,14 @@ def build_xgboost(**kwargs):
 @register_model("lightgbm")
 def build_lightgbm(**kwargs):
     """
-    LGBMRegressor(n_estimators=1000, learning_rate=0.05, max_depth=8)
+    LGBMRegressor(n_estimators=250, learning_rate=0.08, max_depth=6)
     """
     from lightgbm import LGBMRegressor
 
     params = dict(
-        n_estimators=1000,
-        learning_rate=0.05,
-        max_depth=8,
+        n_estimators=250,
+        learning_rate=0.08,
+        max_depth=6,
         random_state=RANDOM_SEED,
     )
     params.update(kwargs)

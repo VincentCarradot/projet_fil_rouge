@@ -29,6 +29,14 @@ def run_benchmark():
             "rmse": None,
             "r2": None,
             "smape": None,
+            "cv_mae_mean": None,
+            "cv_mae_std": None,
+            "cv_rmse_mean": None,
+            "cv_rmse_std": None,
+            "cv_r2_mean": None,
+            "cv_r2_std": None,
+            "cv_smape_mean": None,
+            "cv_smape_std": None,
             "train_time_s": None,
             "inference_latency_ms": None,
             "error": "",
@@ -40,6 +48,14 @@ def run_benchmark():
             row["rmse"] = metrics.get("rmse")
             row["r2"] = metrics.get("r2")
             row["smape"] = metrics.get("smape")
+            row["cv_mae_mean"] = metrics.get("cv_mae_mean")
+            row["cv_mae_std"] = metrics.get("cv_mae_std")
+            row["cv_rmse_mean"] = metrics.get("cv_rmse_mean")
+            row["cv_rmse_std"] = metrics.get("cv_rmse_std")
+            row["cv_r2_mean"] = metrics.get("cv_r2_mean")
+            row["cv_r2_std"] = metrics.get("cv_r2_std")
+            row["cv_smape_mean"] = metrics.get("cv_smape_mean")
+            row["cv_smape_std"] = metrics.get("cv_smape_std")
             row["train_time_s"] = metrics.get("train_time_s")
             row["inference_latency_ms"] = metrics.get("inference_latency_ms")
         except Exception as exc:

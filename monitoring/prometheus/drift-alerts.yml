@@ -1,0 +1,58 @@
+groups:
+  - name: turbofan-drift
+    interval: 15s
+    rules:
+      - alert: DriftDetectionJobMissing
+        expr: absent(drift_run_count_total)
+        for: 2m
+        labels:
+          severity: critical
+          service: turbofan-api
+          category: drift
+        annotations:
+          summary: "Metriques de drift absentes"
+          description: "Prometheus ne recoit plus les metriques de drift de l'API."
+
+      - alert: DriftRunNeverExecuted
+        expr: drift_run_count_total < 1
+        for: 10m
+        labels:
+          severity: warning
+          service: turbofan-api
+          category: drift
+        annotations:
+          summary: "Aucun run de drift execute"
+          description: "Le detecteur de drift n'a pas encore ete lance sur l'API."
+
+      - alert: GlobalDriftDetected
+        expr: drift_global_flag > 0
+        for: 1m
+        labels:
+          severity: critical
+          service: turbofan-api
+          category: drift
+        annotations:
+          summary: "Drift global detecte"
+          description: "Le detecteur de drift signale un drift global sur les donnees de prediction."
+
+      - alert: MultipleFeaturesDrifted
+        expr: drift_drifted_features_count >= 3
+        for: 1m
+        labels:
+          severity: warning
+          service: turbofan-api
+          category: drift
+        annotations:
+          summary: "Plusieurs features en drift"
+          description: "Au moins 3 features sont actuellement detectees en drift par KS."
+
+      - alert: HighPSIFeatureDetected
+        expr: max(drift_feature_psi) > 0.2
+        for: 1m
+        labels:
+          severity: warning
+          service: turbofan-api
+          category: drift
+        annotations:
+          summary: "PSI eleve detecte"
+          description: "Au moins une feature depasse un PSI de 0.2, signe d'un drift significatif."

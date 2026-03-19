@@ -5,6 +5,7 @@ import os
 import time
 from pathlib import Path
 
+import joblib
 import mlflow
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Request
@@ -19,29 +20,51 @@ from src.serving.schemas import HealthResponse, PredictionResponse, SensorInput
 
 logger = logging.getLogger(__name__)
 
-PREDICT_FEATURE_COLUMNS = [
+RAW_INPUT_COLUMNS = [
+    "unit_id",
+    "cycle",
     "setting_1",
     "setting_2",
     "setting_3",
+    "sensor_1",
     "sensor_2",
     "sensor_3",
     "sensor_4",
+    "sensor_5",
+    "sensor_6",
     "sensor_7",
     "sensor_8",
     "sensor_9",
+    "sensor_10",
     "sensor_11",
     "sensor_12",
     "sensor_13",
     "sensor_14",
     "sensor_15",
+    "sensor_16",
     "sensor_17",
+    "sensor_18",
+    "sensor_19",
     "sensor_20",
     "sensor_21",
 ]
 
+SCALER_PATH = Path("data/features/scaler.pkl")
+
 PREDICTION_COUNT = Counter("prediction_count", "Nombre total de predictions")
 PREDICTION_LATENCY = Histogram("prediction_latency_seconds", "Latence des predictions")
 PREDICTION_ERRORS = Counter("prediction_errors", "Nombre d erreurs")
+PREDICTION_LAST_RUL = Gauge("prediction_last_rul", "Derniere valeur de RUL predite")
+PREDICTION_LAST_UNIT_ID = Gauge("prediction_last_unit_id", "Identifiant moteur de la derniere prediction")
+PREDICTION_LAST_TIMESTAMP = Gauge(
+    "prediction_last_timestamp_seconds",
+    "Timestamp UNIX de la derniere prediction reussie",
+)
+PREDICTION_RESULT_BY_UNIT = Gauge(
+    "prediction_result_by_unit",
+    "Derniere prediction de RUL par moteur et version de modele",
+    ["unit_id", "model_version"],
+)
 DRIFT_RUN_COUNT = Counter("drift_run_count", "Nombre de runs de detection de drift")
 DRIFT_RUN_ERRORS = Counter("drift_run_errors", "Nombre d erreurs drift detector")
 DRIFT_LAST_RUN_TS = Gauge("drift_last_run_timestamp_seconds", "Timestamp UNIX du dernier run drift")
@@ -54,6 +77,9 @@ DRIFT_FEATURE_FLAG = Gauge("drift_feature_flag", "1 si feature en drift KS, sino
 
 model = None
 model_version = None
+feature_scaler = None
+feature_columns = None
+feature_defaults = None
 
 
 class DriftRunRequest(BaseModel):
@@ -111,6 +137,46 @@ def _resolve_model_version(uri: str) -> str | None:
     return None
 
 
+def _load_feature_artifacts() -> None:
+    global feature_scaler, feature_columns, feature_defaults
+
+    if not SCALER_PATH.exists():
+        raise FileNotFoundError(f"Scaler introuvable: {SCALER_PATH}")
+
+    payload = joblib.load(SCALER_PATH)
+    feature_scaler = payload["scaler"]
+    feature_columns = list(payload["feature_cols"])
+    feature_defaults = dict(zip(feature_columns, feature_scaler.mean_))
+
+
+def _build_feature_frame(payload: SensorInput) -> pd.DataFrame:
+    if feature_scaler is None or feature_columns is None or feature_defaults is None:
+        raise RuntimeError("Feature artifacts are not loaded.")
+
+    raw_values = {column: feature_defaults.get(column, 0.0) for column in RAW_INPUT_COLUMNS}
+    input_data = payload.model_dump()
+    raw_values.update(input_data)
+
+    engineered = dict(feature_defaults)
+
+    for column in feature_columns:
+        if column in raw_values:
+            engineered[column] = float(raw_values[column])
+            continue
+
+        if "_mean_" in column:
+            base_col = column.split("_mean_", maxsplit=1)[0]
+            engineered[column] = float(raw_values.get(base_col, feature_defaults[column]))
+            continue
+
+        if "_std_" in column or column.endswith("_delta"):
+            engineered[column] = 0.0
+
+    feature_frame = pd.DataFrame([{col: engineered[col] for col in feature_columns}], columns=feature_columns)
+    transformed = feature_scaler.transform(feature_frame)
+    return pd.DataFrame(transformed, columns=feature_columns)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Charge le modele MLflow au demarrage."""
@@ -118,6 +184,11 @@ async def lifespan(app: FastAPI):
 
     tracking_uri = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
     mlflow.set_tracking_uri(tracking_uri)
+    try:
+        _load_feature_artifacts()
+    except Exception as exc:
+        logger.exception("Echec de chargement des artefacts de features: %s", exc)
+
     uri = _build_model_uri()
 
     candidate_uris = [uri]
@@ -157,13 +228,19 @@ async def predict(payload: SensorInput):
 
     try:
         with PREDICTION_LATENCY.time():
-            x = pd.DataFrame(
-                [{col: getattr(payload, col) for col in PREDICT_FEATURE_COLUMNS}],
-                columns=PREDICT_FEATURE_COLUMNS,
-            )
+            if feature_scaler is None or feature_columns is None:
+                raise RuntimeError("Feature preprocessing unavailable")
+            x = _build_feature_frame(payload)
             y_pred = model.predict(x)
             predicted_rul = float(y_pred[0])
         PREDICTION_COUNT.inc()
+        PREDICTION_LAST_RUL.set(predicted_rul)
+        PREDICTION_LAST_UNIT_ID.set(float(payload.unit_id))
+        PREDICTION_LAST_TIMESTAMP.set(time.time())
+        PREDICTION_RESULT_BY_UNIT.labels(
+            unit_id=str(payload.unit_id),
+            model_version=str(model_version or "unknown"),
+        ).set(predicted_rul)
         return PredictionResponse(
             unit_id=payload.unit_id,
             predicted_rul=predicted_rul,

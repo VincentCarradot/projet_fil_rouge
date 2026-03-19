@@ -1,6 +1,9 @@
-# TODO: Scraper l API sur port 8000, endpoint /metrics
 global:
   scrape_interval: 15s
+
+rule_files:
+  - /etc/prometheus/rules/drift-alerts.yml
+
 scrape_configs:
   - job_name: "turbofan-api"
     metrics_path: /metrics

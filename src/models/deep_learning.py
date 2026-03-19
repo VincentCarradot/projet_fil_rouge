@@ -27,16 +27,16 @@ class MaxTimeCallback(tf.keras.callbacks.Callback):
 
 @register_model("lstm")
 def build_lstm(n_features=14, seq_len=SEQUENCE_LENGTH, **kw):
-    """LSTM(64) -> Dropout -> LSTM(32) -> Dropout -> Dense(16,relu) -> Dense(1)."""
+    """LSTM(32) -> Dropout -> LSTM(16) -> Dropout -> Dense(8,relu) -> Dense(1)."""
     tf.keras.utils.set_random_seed(RANDOM_SEED)
     model = tf.keras.Sequential(
         [
             tf.keras.layers.Input(shape=(seq_len, n_features)),
-            tf.keras.layers.LSTM(64, return_sequences=True),
+            tf.keras.layers.LSTM(32, return_sequences=True),
             tf.keras.layers.Dropout(0.2),
-            tf.keras.layers.LSTM(32),
+            tf.keras.layers.LSTM(16),
             tf.keras.layers.Dropout(0.2),
-            tf.keras.layers.Dense(16, activation="relu"),
+            tf.keras.layers.Dense(8, activation="relu"),
             tf.keras.layers.Dense(1),
         ]
     )
@@ -46,18 +46,18 @@ def build_lstm(n_features=14, seq_len=SEQUENCE_LENGTH, **kw):
 
 @register_model("cnn1d")
 def build_cnn1d(n_features=14, seq_len=SEQUENCE_LENGTH, **kw):
-    """Conv1D(64,3) -> BN -> Pool -> Conv1D(32,3) -> BN -> GAP -> Dense(32,relu) -> Dense(1)."""
+    """Conv1D(32,3) -> BN -> Pool -> Conv1D(16,3) -> BN -> GAP -> Dense(16,relu) -> Dense(1)."""
     tf.keras.utils.set_random_seed(RANDOM_SEED)
     model = tf.keras.Sequential(
         [
             tf.keras.layers.Input(shape=(seq_len, n_features)),
-            tf.keras.layers.Conv1D(64, kernel_size=3, padding="same", activation="relu"),
-            tf.keras.layers.BatchNormalization(),
-            tf.keras.layers.MaxPooling1D(pool_size=2),
             tf.keras.layers.Conv1D(32, kernel_size=3, padding="same", activation="relu"),
             tf.keras.layers.BatchNormalization(),
+            tf.keras.layers.MaxPooling1D(pool_size=2),
+            tf.keras.layers.Conv1D(16, kernel_size=3, padding="same", activation="relu"),
+            tf.keras.layers.BatchNormalization(),
             tf.keras.layers.GlobalAveragePooling1D(),
-            tf.keras.layers.Dense(32, activation="relu"),
+            tf.keras.layers.Dense(16, activation="relu"),
             tf.keras.layers.Dense(1),
         ]
     )
